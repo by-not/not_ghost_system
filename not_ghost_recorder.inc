@@ -1,64 +1,4 @@
-/*
-	=====================================================
-	NOT_GHOST_RECORDER.INC - Scene & Killcam Replay System
-	=====================================================
-	Author: not
-	Version: 1.1
-	Date: 2026
-	License: MIT
-	Credits / Dependencies: urShadow (Pawn.RakNet), Y_Less (YSI y_malloc)
-
-	DESCRIPTION:
-	Full scene recording and playback library for SA-MP / open.mp built on top
-	of not_ghost_npc.inc. Captures streamed players (OnFoot, InCar, Passenger,
-	Aim, Bullet, WeaponsUpdate) and vehicles (Unoccupied, TrailerSync) around
-	a focus player using dynamic heap buffers (y_malloc), exports/loads binary
-	.rec files, and supports both global scene replay and private per-player
-	range replay (ideal for killcams, cinematics, and admin review).
-
-	MAIN FEATURES:
-	- Dynamic memory allocation via YSI y_malloc (grows on demand)
-	- Zero IPacket overhead when no recording is active (active capture counter)
-	- Binary .rec file export and import (Recording_SaveToFile / LoadFromFile)
-	- Global scene playback (Recording_Play) and private range/killcam playback
-	  (Recording_PlayRange / Recording_PlayRecent)
-	- Automatic cleanup on Recording_Destroy and OnPlayerDisconnect
-	- Auto-stopping playback timers when idle (no wasted background timers)
-
-	BASIC CONFIGURATION:
-	```pawn
-	#include <a_samp>
-	#include <Pawn.RakNet>
-	#include <YSI_Coding/y_malloc>
-	#include <not_ghost_npc>
-
-	#define MAX_RECORDINGS             10   // Max simultaneous recordings (default: 10)
-	#define MAX_TRACKS_PER_RECORDING   50   // Max tracks per recording (default: 50)
-	#define PLAYBACK_TICK_INTERVAL     25   // Playback timer interval in ms (default: 25)
-	#define RECORDING_SAVE_FOLDER "replays/" // Folder inside scriptfiles/
-	#include <not_ghost_recorder>
-	```
-
-	USAGE EXAMPLE:
-	```pawn
-	// Start recording around playerid
-	new Recording:rec = Recording_Start(playerid);
-	// ... gameplay happens ...
-	// Show a private 5-second killcam replay to victimid:
-	new SubPlayback:sp = Recording_PlayRecent(rec, victimid, 5000);
-	// Or stop, save, and replay globally:
-	Recording_Stop(rec);
-	Recording_SaveToFile(rec, "clip1.rec");
-	Recording_Play(rec);
-	```
-
-	COMPATIBILITY:
-	- SA-MP 0.3.7 and open.mp
-	- Requires <a_samp>, <Pawn.RakNet>, <YSI_Coding/y_malloc>, and <not_ghost_npc>
-	- Standard ALS hooks on StreamIn/Out, OnTrailerUpdate, and OnPlayerDisconnect
-
-	=====================================================
-*/
+// not_ghost_recorder - NGR6 streaming recorder and v5 compatibility reader. See README.
 
 #if defined _not_ghost_recorder_included
 	#endinput
@@ -67,8 +7,12 @@
 
 #include <a_samp>
 
-#tryinclude <not_ghost_npc>
-#include <YSI_Coding/y_malloc>
+#if !defined _not_ghost_npc_included
+    #tryinclude <not_ghost_npc>
+#endif
+#if !defined _INC_y_malloc
+    #include <YSI_Coding/y_malloc>
+#endif
 
 #if !defined _not_ghost_npc_included
 	#error "not_ghost_recorder.inc requires not_ghost_npc.inc (include not_ghost_npc.inc first)"
@@ -83,31 +27,7 @@
 #endif
 
 #if !defined MAX_TRACKS_PER_RECORDING
-	#define MAX_TRACKS_PER_RECORDING    (50)
-#endif
-
-#if !defined MAX_FRAMES_PER_TRACK
-	#define MAX_FRAMES_PER_TRACK        (10000)
-#endif
-
-#if !defined MAX_AIM_EVENTS_PER_TRACK
-	#define MAX_AIM_EVENTS_PER_TRACK    (1000)
-#endif
-
-#if !defined MAX_BULLET_EVENTS_PER_TRACK
-	#define MAX_BULLET_EVENTS_PER_TRACK (1000)
-#endif
-
-#if !defined MAX_VEH_FRAMES_PER_TRACK
-	#define MAX_VEH_FRAMES_PER_TRACK    (2000)
-#endif
-
-#if !defined MAX_WEAPON_EVENTS_PER_TRACK
-	#define MAX_WEAPON_EVENTS_PER_TRACK (100)
-#endif
-
-#if !defined MAX_TRAILER_EVENTS_PER_TRACK
-	#define MAX_TRAILER_EVENTS_PER_TRACK (20)
+	#define MAX_TRACKS_PER_RECORDING    (96)
 #endif
 
 #if !defined PLAYBACK_TICK_INTERVAL
@@ -122,30 +42,6 @@
 	#define RECORDING_SAVE_FOLDER       "replays/"
 #endif
 
-// Capacidades iniciales de los buffers dinamicos por track. Aumentalas si
-// tus escenas suelen tener muchos frames desde el principio y queres evitar
-// los primeros reallocs; bajalas si priorizas memoria sobre velocidad.
-#if !defined RECORDING_INITIAL_FRAME_CAP
-	#define RECORDING_INITIAL_FRAME_CAP        (64)
-#endif
-#if !defined RECORDING_INITIAL_AIM_CAP
-	#define RECORDING_INITIAL_AIM_CAP          (16)
-#endif
-#if !defined RECORDING_INITIAL_BULLET_CAP
-	#define RECORDING_INITIAL_BULLET_CAP       (8)
-#endif
-#if !defined RECORDING_INITIAL_VEH_FRAME_CAP
-	#define RECORDING_INITIAL_VEH_FRAME_CAP    (32)
-#endif
-#if !defined RECORDING_INITIAL_WEAPON_CAP
-	#define RECORDING_INITIAL_WEAPON_CAP       (8)
-#endif
-#if !defined RECORDING_INITIAL_TRAILER_CAP
-	#define RECORDING_INITIAL_TRAILER_CAP      (4)
-#endif
-
-// Cantidad de campos de cada enum (debe coincidir con los enums de abajo).
-// Se usan para calcular cuantas celdas leer/escribir con fblockread/fblockwrite.
 #define FRAME_FIELD_COUNT               (34)
 #define AIM_FIELD_COUNT                 (12)
 #define BULLET_FIELD_COUNT              (13)
@@ -154,7 +50,8 @@
 #define TRAILER_FIELD_COUNT             (2)
 
 #define RECORDING_FILE_MAGIC            (0x4E475231) // "NGR1"
-#define RECORDING_FILE_VERSION          (5)
+#define RECORDING_FILE_VERSION          (6)
+#define NG_LEGACY_VERSION               (5)
 
 #define INVALID_RECORDING_ID            (Recording:-1)
 
@@ -207,7 +104,7 @@ enum e_RECORDING_DATA
 	bool:recIsPlaying,
 	recPlayStartTick
 };
-static RECORDING_DATA[MAX_RECORDINGS][e_RECORDING_DATA];
+new NG_RECORDING_DATA[MAX_RECORDINGS][e_RECORDING_DATA];
 
 enum e_TRACK_DATA
 {
@@ -342,7 +239,7 @@ enum e_BULLET_EVENT
 static Alloc:BULLET_BUF[MAX_RECORDINGS][MAX_TRACKS_PER_RECORDING];
 static BULLET_CAP[MAX_RECORDINGS][MAX_TRACKS_PER_RECORDING];
 
-#define nRec::%0(%1)          RECORDING_DATA[%1][%0]
+#define nRec::%0(%1)          NG_RECORDING_DATA[%1][%0]
 #define nTrack::%0(%1,%2)     TRACK_DATA[%1][%2][%0]
 
 // Macros de acceso a buffers dinamicos (mget/mset via y_malloc).
@@ -368,39 +265,6 @@ static BULLET_CAP[MAX_RECORDINGS][MAX_TRACKS_PER_RECORDING];
 // duplica la capacidad (arrancando en 'initialCap' si no existia) y copia
 // los datos viejos en bloque. 'hardCeiling' es el techo absoluto (los MAX_*
 // de configuracion). Devuelve false si se supera el techo o si malloc() falla.
-static stock bool:Internal_EnsureCapacity(&Alloc:buf, &cap, needed, fieldCount, initialCap, hardCeiling)
-{
-	if(needed <= cap) return true;
-	if(needed > hardCeiling) return false;
-
-	new newCap = (cap < 1) ? initialCap : cap;
-	while(newCap < needed) newCap *= 2;
-	if(newCap > hardCeiling) newCap = hardCeiling;
-
-	new Alloc:newBuf = malloc(newCap * fieldCount);
-	if(newBuf == NO_ALLOC) return false;
-
-	if(_:buf != 0 && cap > 0)
-	{
-		new tmp[COPY_CHUNK_CELLS];
-		new totalCells = cap * fieldCount;
-		new copied = 0;
-		while(copied < totalCells)
-		{
-			new chunk = totalCells - copied;
-			if(chunk > COPY_CHUNK_CELLS) chunk = COPY_CHUNK_CELLS;
-			Malloc_GetA(tmp, chunk, buf, copied);
-			Malloc_SetA(newBuf, copied, tmp, chunk);
-			copied += chunk;
-		}
-		free(buf);
-	}
-
-	buf = newBuf;
-	cap = newCap;
-	return true;
-}
-
 // Libera los buffers dinamicos de un track. CRITICO llamarla desde
 // Recording_Destroy: a diferencia de arrays fijos, esta memoria no se
 // devuelve sola y se pierde hasta reiniciar el gamemode si no se libera.
@@ -481,6 +345,13 @@ static stock Internal_TrailerSet(recslot, trackindex, idx, field, value)
 static bool:g_PlaybackTimerRunning = false;
 static g_PlaybackTimerId = -1;
 static g_ActiveCaptureCount = 0;
+stock bool:Recording_IsValid(Recording:rec);
+stock bool:Recording_IsCapturing(Recording:rec);
+stock bool:Recording_StopPlayback(Recording:rec);
+#tryinclude "not_ghost_storage.inc"
+#if !defined NG_LOADED_not_ghost_storage
+    #include "include/not_ghost_storage.inc"
+#endif
 
 static stock Internal_FindFreeRecordingSlot()
 {
@@ -496,17 +367,19 @@ static stock Internal_FindFreeRecordingSlot()
 static stock Internal_OpenTrack(recslot, type, realid, bool:isFocus, skin = -1, model = -1, Float:spawnX = 0.0, Float:spawnY = 0.0, Float:spawnZ = 0.0, Float:spawnAngle = 0.0, bool:isPassenger = false, seatId = 0)
 {
 	new count = nRec::recTrackCount(recslot);
-	if(count >= MAX_TRACKS_PER_RECORDING) return -1;
+    new reuse=-1;
 
 	// Evita abrir dos tracks activos para la misma entidad a la vez
 	for(new t = 0; t < count; t++)
 	{
+        if(nTrack::trkEnd(recslot,t)!=-1 && reuse==-1) reuse=t;
 		if(nTrack::trkActive(recslot, t) && nTrack::trkType(recslot, t) == type
 			&& nTrack::trkRealId(recslot, t) == realid && nTrack::trkEnd(recslot, t) == -1)
 			return -1;
 	}
 
-	new t = count;
+    new t=(reuse==-1)?count:reuse;
+    if(t>=MAX_TRACKS_PER_RECORDING) { NG_Fail(recslot,8); return -1; }
 	nTrack::trkActive(recslot, t) = true;
 	nTrack::trkType(recslot, t) = type;
 	nTrack::trkIsFocus(recslot, t) = isFocus;
@@ -537,7 +410,12 @@ static stock Internal_OpenTrack(recslot, type, realid, bool:isFocus, skin = -1, 
 	nTrack::trkPlayWeaponIdx(recslot, t) = 0;
 	nTrack::trkPlayTrailerIdx(recslot, t) = 0;
 
-	nRec::recTrackCount(recslot) = count + 1;
+    if(t==count) nRec::recTrackCount(recslot)=count+1;
+    ngSerial[recslot][t]=ngrSession[recslot][ngTracks]++;
+    new row[7];
+    row[0]=type; row[1]=realid; row[2]=(type==TRACK_PLAYER)?skin:model;
+    row[3]=_:spawnX; row[4]=_:spawnY; row[5]=_:spawnZ; row[6]=_:spawnAngle;
+    NG_Record(recslot,t,NG_JOIN,row,7);
 	return t;
 }
 
@@ -548,6 +426,8 @@ static stock bool:Internal_CloseTrack(recslot, trackindex)
 	if(nTrack::trkEnd(recslot, trackindex) != -1) return false;
 
 	nTrack::trkEnd(recslot, trackindex) = GetTickCount() - nRec::recStartTick(recslot);
+    new dummy[1];
+    NG_Record(recslot,trackindex,NG_LEAVE,dummy,0);
 	return true;
 }
 
@@ -587,9 +467,9 @@ stock bool:Recording_IsValid(Recording:rec)
 	Ejemplo:
 		new Recording:rec = Recording_Start(playerid);
 */
-stock Recording:Recording_Start(focusplayerid, bool:includeEmptyVehicles = true)
+stock Recording:Recording_Start(focusplayerid, bool:includeEmptyVehicles = true, const filename[] = "")
 {
-	if(!IsPlayerConnected(focusplayerid)) return INVALID_RECORDING_ID;
+	if((focusplayerid!=-1 && !IsPlayerConnected(focusplayerid)) || (filename[0] && !NG_Name(filename))) return INVALID_RECORDING_ID;
 
 	new slot = Internal_FindFreeRecordingSlot();
 	if(slot == -1) return INVALID_RECORDING_ID;
@@ -602,6 +482,19 @@ stock Recording:Recording_Start(focusplayerid, bool:includeEmptyVehicles = true)
 	nRec::recStartTick(slot) = GetTickCount();
 	nRec::recDuration(slot) = 0;
 	nRec::recTrackCount(slot) = 0;
+    NG_Init(slot,filename);
+    if(!NG_NewPart(slot))
+    {
+        if(ngrSession[slot][ngOut]) fclose(ngrSession[slot][ngOut]);
+        ngrSession[slot][ngOut]=File:0;
+        ngrSession[slot][ngLive]=false;
+        nRec::recSlotUsed(slot)=false;
+        nRec::recCapturing(slot)=false;
+        g_ActiveCaptureCount--;
+        return INVALID_RECORDING_ID;
+    }
+    if(ngFlushTimer==-1) ngFlushTimer=SetTimer("NG_FlushTick",1000,true);
+    if(focusplayerid==-1) return Recording:slot;
 
 	new Float:fx, Float:fy, Float:fz;
 	GetPlayerPos(focusplayerid, fx, fy, fz);
@@ -669,7 +562,7 @@ stock bool:Recording_Stop(&Recording:rec)
 
 	nRec::recCapturing(slot) = false;
 	if(g_ActiveCaptureCount > 0) g_ActiveCaptureCount--;
-	return true;
+    return NG_Seal(slot)!=0;
 }
 
 /*
@@ -693,26 +586,26 @@ stock bool:Recording_Destroy(&Recording:rec)
 
 	new slot = _:rec;
 
-	if(nRec::recCapturing(slot))
-	{
-		if(g_ActiveCaptureCount > 0) g_ActiveCaptureCount--;
-		nRec::recDuration(slot) = GetTickCount() - nRec::recStartTick(slot);
-		for(new t = 0, count = nRec::recTrackCount(slot); t < count; t++)
-		{
-			if(nTrack::trkActive(slot, t) && nTrack::trkEnd(slot, t) == -1)
-			{
-				Internal_CloseTrack(slot, t);
-			}
-		}
-	}
+    if(nRec::recCapturing(slot)) Recording_Stop(rec);
 
 	if(nRec::recIsPlaying(slot))
 	{
-		Internal_StopPlaybackBySlot(slot);
+        Recording_StopPlayback(rec);
 	}
 
 	// Prevent Use-After-Free: stop any active SubPlaybacks referencing this recording
 	Internal_StopSubPlaybacksForRec(slot);
+    NG_Shut(NG_QUERY+1+slot);
+    if(ngrSession[slot][ngLive] && ngrSession[slot][ngTemp] && !ngrSession[slot][ngBad])
+    {
+        new path[144];
+        for(new p;p<=ngrSession[slot][ngPart];p++)
+        {
+            NG_Path(slot,p,path,sizeof path);
+            fremove(path);
+        }
+    }
+    ngrSession[slot][ngLive]=false;
 
 	for(new t = 0; t < MAX_TRACKS_PER_RECORDING; t++)
 	{
@@ -803,6 +696,7 @@ stock Recording_GetDuration(Recording:rec)
 stock Recording_GetTrackCount(Recording:rec)
 {
 	if(!Recording_IsValid(rec)) return 0;
+    if(ngrSession[_:rec][ngLive]) return ngrSession[_:rec][ngTracks];
 	return nRec::recTrackCount(_:rec);
 }
 
@@ -814,6 +708,15 @@ stock bool:Recording_GetTrackInfo(Recording:rec, trackindex, &type, &bool:isFocu
 {
 	if(!Recording_IsValid(rec)) return false;
 	new slot = _:rec;
+    if(ngrSession[slot][ngLive])
+    {
+        new meta[11],d[NG_LIMIT];
+        if(NG_Query(slot,trackindex,-1,meta,d)<0) return false;
+        type=meta[0]; realid=meta[1]; isFocus=(type==TRACK_PLAYER && realid==nRec::recFocusPlayer(slot));
+        skin=(type==TRACK_PLAYER)?meta[2]:-1; model=(type==TRACK_VEHICLE)?meta[2]:-1;
+        tStart=meta[7]; tEnd=meta[8]; frameCount=meta[9];
+        return true;
+    }
 	if(trackindex < 0 || trackindex >= nRec::recTrackCount(slot)) return false;
 
 	type = nTrack::trkType(slot, trackindex);
@@ -839,6 +742,35 @@ stock Recording_GetFrame(Recording:rec, trackindex, frameindex, onFoot[PR_OnFoot
 {
 	if(!Recording_IsValid(rec)) return -1;
 	new slot = _:rec;
+    if(ngrSession[slot][ngLive])
+    {
+        new meta[11],d[NG_LIMIT];
+        if(frameindex<0) return -1;
+        new kind=NG_Query(slot,trackindex,frameindex,meta,d);
+        tick=meta[8]; vehTrackRef=meta[10]; seat=0;
+        switch(kind)
+        {
+            case 207: { for(new i;i<_:PR_OnFootSync;i++) onFoot[PR_OnFootSync:i]=d[i]; return FRAME_TYPE_FOOT; }
+            case 200: { for(new i;i<_:PR_InCarSync;i++) inCar[PR_InCarSync:i]=d[i]; return FRAME_TYPE_CAR; }
+            case 211:
+            {
+                new pa[PR_PassengerSync];
+                for(new i;i<_:PR_PassengerSync;i++) pa[PR_PassengerSync:i]=d[i];
+                seat=pa[PR_seatId];
+                inCar[PR_vehicleId]=pa[PR_vehicleId];
+                inCar[PR_playerHealth]=pa[PR_playerHealth];
+                inCar[PR_armour]=pa[PR_playerArmour];
+                inCar[PR_weaponId]=pa[PR_weaponId];
+                inCar[PR_keys]=pa[PR_keys];
+                inCar[PR_lrKey]=pa[PR_lrKey];
+                inCar[PR_udKey]=pa[PR_udKey];
+                inCar[PR_additionalKey]=pa[PR_additionalKey];
+                for(new j;j<3;j++) inCar[PR_position][j]=pa[PR_position][j];
+                return FRAME_TYPE_PASSENGER;
+            }
+        }
+        return -1;
+    }
 	if(trackindex < 0 || trackindex >= nRec::recTrackCount(slot)) return -1;
 	if(frameindex < 0 || frameindex >= nTrack::trkFrameCount(slot, trackindex)) return -1;
 
@@ -925,6 +857,33 @@ stock bool:Recording_GetVehFrame(Recording:rec, trackindex, frameindex, &Float:x
 {
 	if(!Recording_IsValid(rec)) return false;
 	new slot = _:rec;
+    if(ngrSession[slot][ngLive])
+    {
+        if(frameindex<0) return false;
+        new meta[11],d[NG_LIMIT];
+        new kind=NG_Query(slot,trackindex,frameindex,meta,d,true);
+        if(kind<0) return false;
+        tick=meta[8];
+        if(kind==209)
+        {
+            new u[PR_UnoccupiedSync];
+            for(new i;i<_:PR_UnoccupiedSync;i++) u[PR_UnoccupiedSync:i]=d[i];
+            x=u[PR_position][0]; y=u[PR_position][1]; z=u[PR_position][2];
+            vx=u[PR_velocity][0]; vy=u[PR_velocity][1]; vz=u[PR_velocity][2];
+            health=u[PR_vehicleHealth];
+            for(new i;i<3;i++) { roll[i]=u[PR_roll][i]; direction[i]=u[PR_direction][i]; turn[i]=u[PR_angularVelocity][i]; }
+        }
+        else
+        {
+            new u[PR_TrailerSync];
+            for(new i;i<_:PR_TrailerSync;i++) u[PR_TrailerSync:i]=d[i];
+            x=u[PR_position][0]; y=u[PR_position][1]; z=u[PR_position][2];
+            vx=u[PR_velocity][0]; vy=u[PR_velocity][1]; vz=u[PR_velocity][2];
+            health=1000.0;
+            for(new i;i<3;i++) { roll[i]=0.0; direction[i]=0.0; turn[i]=u[PR_angularVelocity][i]; }
+        }
+        return true;
+    }
 	if(trackindex < 0 || trackindex >= nRec::recTrackCount(slot)) return false;
 	if(frameindex < 0 || frameindex >= nTrack::trkVehFrameCount(slot, trackindex)) return false;
 
@@ -979,247 +938,37 @@ static stock /* bool: */Internal_IsVehicleOccupied(vehicleid)
 	return false;
 }
 
-static stock Internal_PushFootFrame(recslot, trackindex, const onFoot[PR_OnFootSync])
+stock Recording:Recording_StartSession(const filename[])
 {
-	new frame = nTrack::trkFrameCount(recslot, trackindex);
-	if(!Internal_EnsureCapacity(FRAME_BUF[recslot][trackindex], FRAME_CAP[recslot][trackindex], frame + 1, FRAME_FIELD_COUNT, RECORDING_INITIAL_FRAME_CAP, MAX_FRAMES_PER_TRACK))
-	{
-		Internal_CloseTrack(recslot, trackindex);
-		return;
-	}
-
-	nFrameSet::frTick(recslot, trackindex, frame, (GetTickCount() - nRec::recStartTick(recslot)) - nTrack::trkStart(recslot, trackindex));
-	nFrameSet::frFrameType(recslot, trackindex, frame, FRAME_TYPE_FOOT);
-
-	nFrameSet::frX(recslot, trackindex, frame, _:onFoot[PR_position][0]);
-	nFrameSet::frY(recslot, trackindex, frame, _:onFoot[PR_position][1]);
-	nFrameSet::frZ(recslot, trackindex, frame, _:onFoot[PR_position][2]);
-	nFrameSet::frVX(recslot, trackindex, frame, _:onFoot[PR_velocity][0]);
-	nFrameSet::frVY(recslot, trackindex, frame, _:onFoot[PR_velocity][1]);
-	nFrameSet::frVZ(recslot, trackindex, frame, _:onFoot[PR_velocity][2]);
-	nFrameSet::frQW(recslot, trackindex, frame, _:onFoot[PR_quaternion][0]);
-	nFrameSet::frQX(recslot, trackindex, frame, _:onFoot[PR_quaternion][1]);
-	nFrameSet::frQY(recslot, trackindex, frame, _:onFoot[PR_quaternion][2]);
-	nFrameSet::frQZ(recslot, trackindex, frame, _:onFoot[PR_quaternion][3]);
-	nFrameSet::frHealth(recslot, trackindex, frame, onFoot[PR_health]);
-	nFrameSet::frArmor(recslot, trackindex, frame, onFoot[PR_armour]);
-	nFrameSet::frWeapon(recslot, trackindex, frame, onFoot[PR_weaponId]);
-	nFrameSet::frSpecialAction(recslot, trackindex, frame, onFoot[PR_specialAction]);
-	nFrameSet::frKeys(recslot, trackindex, frame, onFoot[PR_keys]);
-	nFrameSet::frLRKey(recslot, trackindex, frame, onFoot[PR_lrKey]);
-	nFrameSet::frUDKey(recslot, trackindex, frame, onFoot[PR_udKey]);
-	nFrameSet::frVehHealth(recslot, trackindex, frame, 0);
-	nFrameSet::frSiren(recslot, trackindex, frame, 0);
-	nFrameSet::frVehTrackRef(recslot, trackindex, frame, -1);
-	nFrameSet::frSeat(recslot, trackindex, frame, 0);
-	nFrameSet::frAnimId(recslot, trackindex, frame, onFoot[PR_animationId]);
-	nFrameSet::frAnimFlags(recslot, trackindex, frame, onFoot[PR_animationFlags]);
-	nFrameSet::frAdditionalKey(recslot, trackindex, frame, onFoot[PR_additionalKey]);
-	nFrameSet::frSurfingVeh(recslot, trackindex, frame, onFoot[PR_surfingVehicleId]);
-	nFrameSet::frSurfingX(recslot, trackindex, frame, _:onFoot[PR_surfingOffsets][0]);
-	nFrameSet::frSurfingY(recslot, trackindex, frame, _:onFoot[PR_surfingOffsets][1]);
-	nFrameSet::frSurfingZ(recslot, trackindex, frame, _:onFoot[PR_surfingOffsets][2]);
-	nFrameSet::frLandingGear(recslot, trackindex, frame, 0);
-	nFrameSet::frTrailerId(recslot, trackindex, frame, 0);
-	nFrameSet::frTrainSpeed(recslot, trackindex, frame, 0);
-	nFrameSet::frDriveBy(recslot, trackindex, frame, 0);
-
-	nTrack::trkFrameCount(recslot, trackindex) = frame + 1;
+    return Recording_Start(-1,false,filename);
 }
-
-static stock Internal_PushCarFrame(recslot, trackindex, const inCar[PR_InCarSync], vehTrackRef)
+stock bool:Recording_AddPlayer(Recording:rec,playerid)
 {
-	new frame = nTrack::trkFrameCount(recslot, trackindex);
-	if(!Internal_EnsureCapacity(FRAME_BUF[recslot][trackindex], FRAME_CAP[recslot][trackindex], frame + 1, FRAME_FIELD_COUNT, RECORDING_INITIAL_FRAME_CAP, MAX_FRAMES_PER_TRACK))
-	{
-		Internal_CloseTrack(recslot, trackindex);
-		return;
-	}
-
-	nFrameSet::frTick(recslot, trackindex, frame, (GetTickCount() - nRec::recStartTick(recslot)) - nTrack::trkStart(recslot, trackindex));
-	nFrameSet::frFrameType(recslot, trackindex, frame, FRAME_TYPE_CAR);
-
-	nFrameSet::frX(recslot, trackindex, frame, _:inCar[PR_position][0]);
-	nFrameSet::frY(recslot, trackindex, frame, _:inCar[PR_position][1]);
-	nFrameSet::frZ(recslot, trackindex, frame, _:inCar[PR_position][2]);
-	nFrameSet::frVX(recslot, trackindex, frame, _:inCar[PR_velocity][0]);
-	nFrameSet::frVY(recslot, trackindex, frame, _:inCar[PR_velocity][1]);
-	nFrameSet::frVZ(recslot, trackindex, frame, _:inCar[PR_velocity][2]);
-	nFrameSet::frQW(recslot, trackindex, frame, _:inCar[PR_quaternion][0]);
-	nFrameSet::frQX(recslot, trackindex, frame, _:inCar[PR_quaternion][1]);
-	nFrameSet::frQY(recslot, trackindex, frame, _:inCar[PR_quaternion][2]);
-	nFrameSet::frQZ(recslot, trackindex, frame, _:inCar[PR_quaternion][3]);
-	nFrameSet::frHealth(recslot, trackindex, frame, inCar[PR_playerHealth]);
-	nFrameSet::frArmor(recslot, trackindex, frame, inCar[PR_armour]);
-	nFrameSet::frWeapon(recslot, trackindex, frame, inCar[PR_weaponId]);
-	nFrameSet::frSpecialAction(recslot, trackindex, frame, 0);
-	nFrameSet::frKeys(recslot, trackindex, frame, inCar[PR_keys]);
-	nFrameSet::frLRKey(recslot, trackindex, frame, inCar[PR_lrKey]);
-	nFrameSet::frUDKey(recslot, trackindex, frame, inCar[PR_udKey]);
-	nFrameSet::frVehHealth(recslot, trackindex, frame, _:inCar[PR_vehicleHealth]);
-	nFrameSet::frSiren(recslot, trackindex, frame, inCar[PR_sirenState]);
-	nFrameSet::frVehTrackRef(recslot, trackindex, frame, vehTrackRef);
-	nFrameSet::frSeat(recslot, trackindex, frame, 0);
-	nFrameSet::frAnimId(recslot, trackindex, frame, 0);
-	nFrameSet::frAnimFlags(recslot, trackindex, frame, 0);
-	nFrameSet::frAdditionalKey(recslot, trackindex, frame, inCar[PR_additionalKey]);
-	nFrameSet::frSurfingVeh(recslot, trackindex, frame, 0);
-	nFrameSet::frSurfingX(recslot, trackindex, frame, 0);
-	nFrameSet::frSurfingY(recslot, trackindex, frame, 0);
-	nFrameSet::frSurfingZ(recslot, trackindex, frame, 0);
-	nFrameSet::frLandingGear(recslot, trackindex, frame, inCar[PR_landingGearState]);
-	nFrameSet::frTrailerId(recslot, trackindex, frame, inCar[PR_trailerId]);
-	nFrameSet::frTrainSpeed(recslot, trackindex, frame, _:inCar[PR_trainSpeed]);
-	nFrameSet::frDriveBy(recslot, trackindex, frame, 0);
-
-	nTrack::trkFrameCount(recslot, trackindex) = frame + 1;
+    if(!Recording_IsCapturing(rec) || !IsPlayerConnected(playerid)) return false;
+    if(Internal_FindOpenTrackByRealId(_:rec,TRACK_PLAYER,playerid)>=0) return true;
+    new Float:x,Float:y,Float:z,Float:a;
+    GetPlayerPos(playerid,x,y,z);
+    GetPlayerFacingAngle(playerid,a);
+    return Internal_OpenTrack(_:rec,TRACK_PLAYER,playerid,false,GetPlayerSkin(playerid),-1,x,y,z,a)>=0;
 }
-
-static stock Internal_PushAimEvent(recslot, trackindex, const aim[PR_AimSync])
+stock bool:Recording_RemovePlayer(Recording:rec,playerid)
 {
-	new idx = nTrack::trkAimCount(recslot, trackindex);
-	if(!Internal_EnsureCapacity(AIM_BUF[recslot][trackindex], AIM_CAP[recslot][trackindex], idx + 1, AIM_FIELD_COUNT, RECORDING_INITIAL_AIM_CAP, MAX_AIM_EVENTS_PER_TRACK)) return;
-
-	nAimEvSet::aimTick(recslot, trackindex, idx, (GetTickCount() - nRec::recStartTick(recslot)) - nTrack::trkStart(recslot, trackindex));
-	nAimEvSet::aimCamMode(recslot, trackindex, idx, aim[PR_camMode]);
-	nAimEvSet::aimFrontX(recslot, trackindex, idx, _:aim[PR_camFrontVec][0]);
-	nAimEvSet::aimFrontY(recslot, trackindex, idx, _:aim[PR_camFrontVec][1]);
-	nAimEvSet::aimFrontZ(recslot, trackindex, idx, _:aim[PR_camFrontVec][2]);
-	nAimEvSet::aimPosX(recslot, trackindex, idx, _:aim[PR_camPos][0]);
-	nAimEvSet::aimPosY(recslot, trackindex, idx, _:aim[PR_camPos][1]);
-	nAimEvSet::aimPosZ(recslot, trackindex, idx, _:aim[PR_camPos][2]);
-	nAimEvSet::aimZ(recslot, trackindex, idx, _:aim[PR_aimZ]);
-	nAimEvSet::aimCamZoom(recslot, trackindex, idx, aim[PR_camZoom]);
-	nAimEvSet::aimWeaponState(recslot, trackindex, idx, aim[PR_weaponState]);
-	nAimEvSet::aimAspectRatio(recslot, trackindex, idx, aim[PR_aspectRatio]);
-
-	nTrack::trkAimCount(recslot, trackindex) = idx + 1;
+    if(!Recording_IsCapturing(rec)) return false;
+    return Internal_CloseTrack(_:rec,Internal_FindOpenTrackByRealId(_:rec,TRACK_PLAYER,playerid));
 }
-
-static stock Internal_PushBulletEvent(recslot, trackindex, const bullet[PR_BulletSync])
+stock bool:Recording_AddVehicle(Recording:rec,vehicleid)
 {
-	new idx = nTrack::trkBulletCount(recslot, trackindex);
-	if(!Internal_EnsureCapacity(BULLET_BUF[recslot][trackindex], BULLET_CAP[recslot][trackindex], idx + 1, BULLET_FIELD_COUNT, RECORDING_INITIAL_BULLET_CAP, MAX_BULLET_EVENTS_PER_TRACK)) return;
-
-	nBulletEvSet::bulTick(recslot, trackindex, idx, (GetTickCount() - nRec::recStartTick(recslot)) - nTrack::trkStart(recslot, trackindex));
-	nBulletEvSet::bulHitType(recslot, trackindex, idx, bullet[PR_hitType]);
-	nBulletEvSet::bulHitId(recslot, trackindex, idx, bullet[PR_hitId]);
-	nBulletEvSet::bulOriginX(recslot, trackindex, idx, _:bullet[PR_origin][0]);
-	nBulletEvSet::bulOriginY(recslot, trackindex, idx, _:bullet[PR_origin][1]);
-	nBulletEvSet::bulOriginZ(recslot, trackindex, idx, _:bullet[PR_origin][2]);
-	nBulletEvSet::bulHitX(recslot, trackindex, idx, _:bullet[PR_hitPos][0]);
-	nBulletEvSet::bulHitY(recslot, trackindex, idx, _:bullet[PR_hitPos][1]);
-	nBulletEvSet::bulHitZ(recslot, trackindex, idx, _:bullet[PR_hitPos][2]);
-	nBulletEvSet::bulOffX(recslot, trackindex, idx, _:bullet[PR_offsets][0]);
-	nBulletEvSet::bulOffY(recslot, trackindex, idx, _:bullet[PR_offsets][1]);
-	nBulletEvSet::bulOffZ(recslot, trackindex, idx, _:bullet[PR_offsets][2]);
-	nBulletEvSet::bulWeapon(recslot, trackindex, idx, bullet[PR_weaponId]);
-
-	nTrack::trkBulletCount(recslot, trackindex) = idx + 1;
+    if(!Recording_IsCapturing(rec) || !IsValidVehicle(vehicleid)) return false;
+    if(Internal_FindOpenTrackByRealId(_:rec,TRACK_VEHICLE,vehicleid)>=0) return true;
+    new Float:x,Float:y,Float:z,Float:a;
+    GetVehiclePos(vehicleid,x,y,z);
+    GetVehicleZAngle(vehicleid,a);
+    return Internal_OpenTrack(_:rec,TRACK_VEHICLE,vehicleid,false,-1,GetVehicleModel(vehicleid),x,y,z,a)>=0;
 }
-
-// Frame PASSENGER dentro del timeline unificado del jugador. No trae posicion/
-// velocidad propia (el cliente interpola al pasajero desde el vehiculo).
-static stock Internal_PushPassengerFrame(recslot, trackindex, const passenger[PR_PassengerSync], vehTrackRef)
+stock bool:Recording_RemoveVehicle(Recording:rec,vehicleid)
 {
-	new frame = nTrack::trkFrameCount(recslot, trackindex);
-	if(!Internal_EnsureCapacity(FRAME_BUF[recslot][trackindex], FRAME_CAP[recslot][trackindex], frame + 1, FRAME_FIELD_COUNT, RECORDING_INITIAL_FRAME_CAP, MAX_FRAMES_PER_TRACK))
-	{
-		Internal_CloseTrack(recslot, trackindex);
-		return;
-	}
-
-	nFrameSet::frTick(recslot, trackindex, frame, (GetTickCount() - nRec::recStartTick(recslot)) - nTrack::trkStart(recslot, trackindex));
-	nFrameSet::frFrameType(recslot, trackindex, frame, FRAME_TYPE_PASSENGER);
-
-	nFrameSet::frX(recslot, trackindex, frame, _:passenger[PR_position][0]);
-	nFrameSet::frY(recslot, trackindex, frame, _:passenger[PR_position][1]);
-	nFrameSet::frZ(recslot, trackindex, frame, _:passenger[PR_position][2]);
-	nFrameSet::frVX(recslot, trackindex, frame, 0);
-	nFrameSet::frVY(recslot, trackindex, frame, 0);
-	nFrameSet::frVZ(recslot, trackindex, frame, 0);
-	nFrameSet::frQW(recslot, trackindex, frame, 0);
-	nFrameSet::frQX(recslot, trackindex, frame, 0);
-	nFrameSet::frQY(recslot, trackindex, frame, 0);
-	nFrameSet::frQZ(recslot, trackindex, frame, 0);
-	nFrameSet::frHealth(recslot, trackindex, frame, passenger[PR_playerHealth]);
-	nFrameSet::frArmor(recslot, trackindex, frame, passenger[PR_playerArmour]);
-	nFrameSet::frWeapon(recslot, trackindex, frame, passenger[PR_weaponId]);
-	nFrameSet::frSpecialAction(recslot, trackindex, frame, 0);
-	nFrameSet::frKeys(recslot, trackindex, frame, passenger[PR_keys]);
-	nFrameSet::frLRKey(recslot, trackindex, frame, passenger[PR_lrKey]);
-	nFrameSet::frUDKey(recslot, trackindex, frame, passenger[PR_udKey]);
-	nFrameSet::frVehHealth(recslot, trackindex, frame, 0);
-	nFrameSet::frSiren(recslot, trackindex, frame, 0);
-	nFrameSet::frVehTrackRef(recslot, trackindex, frame, vehTrackRef);
-	nFrameSet::frSeat(recslot, trackindex, frame, passenger[PR_seatId]);
-	nFrameSet::frAnimId(recslot, trackindex, frame, 0);
-	nFrameSet::frAnimFlags(recslot, trackindex, frame, 0);
-	nFrameSet::frAdditionalKey(recslot, trackindex, frame, passenger[PR_additionalKey]);
-	nFrameSet::frSurfingVeh(recslot, trackindex, frame, 0);
-	nFrameSet::frSurfingX(recslot, trackindex, frame, 0);
-	nFrameSet::frSurfingY(recslot, trackindex, frame, 0);
-	nFrameSet::frSurfingZ(recslot, trackindex, frame, 0);
-	nFrameSet::frLandingGear(recslot, trackindex, frame, 0);
-	nFrameSet::frTrailerId(recslot, trackindex, frame, 0);
-	nFrameSet::frTrainSpeed(recslot, trackindex, frame, 0);
-	nFrameSet::frDriveBy(recslot, trackindex, frame, passenger[PR_driveBy]);
-
-	nTrack::trkFrameCount(recslot, trackindex) = frame + 1;
-}
-
-// Frame de UNOCCUPIED_SYNC (vehiculo sin conductor) o TRAILER_SYNC (trailer).
-// Para frames de TRAILER_SYNC, rollx/rolly/rollz y directionx/y/z son {0,0,0}.
-static stock Internal_PushVehFrame(recslot, trackindex, Float:x, Float:y, Float:z, Float:vx, Float:vy, Float:vz, Float:health, Float:rollx, Float:rolly, Float:rollz, Float:directionx, Float:directiony, Float:directionz, Float:turnx = 0.0, Float:turny = 0.0, Float:turnz = 0.0)
-{
-	new frame = nTrack::trkVehFrameCount(recslot, trackindex);
-	if(!Internal_EnsureCapacity(VEH_FRAME_BUF[recslot][trackindex], VEH_FRAME_CAP[recslot][trackindex], frame + 1, VEH_FRAME_FIELD_COUNT, RECORDING_INITIAL_VEH_FRAME_CAP, MAX_VEH_FRAMES_PER_TRACK)) return;
-
-	nVehFrameSet::vfTick(recslot, trackindex, frame, (GetTickCount() - nRec::recStartTick(recslot)) - nTrack::trkStart(recslot, trackindex));
-	nVehFrameSet::vfX(recslot, trackindex, frame, _:x);
-	nVehFrameSet::vfY(recslot, trackindex, frame, _:y);
-	nVehFrameSet::vfZ(recslot, trackindex, frame, _:z);
-	nVehFrameSet::vfVX(recslot, trackindex, frame, _:vx);
-	nVehFrameSet::vfVY(recslot, trackindex, frame, _:vy);
-	nVehFrameSet::vfVZ(recslot, trackindex, frame, _:vz);
-	nVehFrameSet::vfHealth(recslot, trackindex, frame, _:health);
-	nVehFrameSet::vfRollX(recslot, trackindex, frame, _:rollx);
-	nVehFrameSet::vfRollY(recslot, trackindex, frame, _:rolly);
-	nVehFrameSet::vfRollZ(recslot, trackindex, frame, _:rollz);
-	nVehFrameSet::vfDirX(recslot, trackindex, frame, _:directionx);
-	nVehFrameSet::vfDirY(recslot, trackindex, frame, _:directiony);
-	nVehFrameSet::vfDirZ(recslot, trackindex, frame, _:directionz);
-	nVehFrameSet::vfTurnX(recslot, trackindex, frame, _:turnx);
-	nVehFrameSet::vfTurnY(recslot, trackindex, frame, _:turny);
-	nVehFrameSet::vfTurnZ(recslot, trackindex, frame, _:turnz);
-
-	nTrack::trkVehFrameCount(recslot, trackindex) = frame + 1;
-}
-
-// Evento discreto de WEAPONS_UPDATE (cambio de arma o municion) de un track de jugador.
-static stock Internal_PushWeaponEvent(recslot, trackindex, weaponid, ammo)
-{
-	new idx = nTrack::trkWeaponCount(recslot, trackindex);
-	if(!Internal_EnsureCapacity(WEAPON_BUF[recslot][trackindex], WEAPON_CAP[recslot][trackindex], idx + 1, WEAPON_FIELD_COUNT, RECORDING_INITIAL_WEAPON_CAP, MAX_WEAPON_EVENTS_PER_TRACK)) return;
-
-	nWeaponEvSet::weTick(recslot, trackindex, idx, (GetTickCount() - nRec::recStartTick(recslot)) - nTrack::trkStart(recslot, trackindex));
-	nWeaponEvSet::weWeaponId(recslot, trackindex, idx, weaponid);
-	nWeaponEvSet::weAmmo(recslot, trackindex, idx, ammo);
-
-	nTrack::trkWeaponCount(recslot, trackindex) = idx + 1;
-}
-
-// Evento de enganche/desenganche (OnTrailerUpdate) sobre el track del trailer.
-// towTrackRef = -1 significa "se desengancho en este momento".
-static stock Internal_PushTrailerEvent(recslot, trackindex, towTrackRef)
-{
-	new idx = nTrack::trkTrailerCount(recslot, trackindex);
-	if(!Internal_EnsureCapacity(TRAILER_BUF[recslot][trackindex], TRAILER_CAP[recslot][trackindex], idx + 1, TRAILER_FIELD_COUNT, RECORDING_INITIAL_TRAILER_CAP, MAX_TRAILER_EVENTS_PER_TRACK)) return;
-
-	nTrailerEvSet::teTick(recslot, trackindex, idx, (GetTickCount() - nRec::recStartTick(recslot)) - nTrack::trkStart(recslot, trackindex));
-	nTrailerEvSet::teTowTrackRef(recslot, trackindex, idx, towTrackRef);
-
-	nTrack::trkTrailerCount(recslot, trackindex) = idx + 1;
+    if(!Recording_IsCapturing(rec)) return false;
+    return Internal_CloseTrack(_:rec,Internal_FindOpenTrackByRealId(_:rec,TRACK_VEHICLE,vehicleid));
 }
 
 public OnPlayerStreamIn(playerid, forplayerid)
@@ -1349,48 +1098,13 @@ public OnTrailerUpdate(playerid, vehicleid)
 		for(new r = 0; r < MAX_RECORDINGS; r++)
 		{
 			if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-			if(nRec::recFocusPlayer(r) != playerid) continue;
-			if(towveh == 0) continue;
-
-			new towTrackRef = Internal_FindOpenTrackByRealId(r, TRACK_VEHICLE, towveh);
-			if(towTrackRef == -1 && (nRec::recIncludeEmptyVehicles(r) || Internal_IsVehicleOccupied(towveh)))
-			{
-				new Float:tvx, Float:tvy, Float:tvz, Float:tvAngle;
-				GetVehiclePos(towveh, tvx, tvy, tvz);
-				GetVehicleZAngle(towveh, tvAngle);
-				towTrackRef = Internal_OpenTrack(r, TRACK_VEHICLE, towveh, false, -1, GetVehicleModel(towveh), tvx, tvy, tvz, tvAngle);
-			}
-
-			if(trailerid == 0)
-		{
-				// Desenganche: marca el evento en el track del trailer si ya tenia
-				// al menos un enganche previo registrado.
-				for(new t = 0, count = nRec::recTrackCount(r); t < count; t++)
-			{
-					if(nTrack::trkActive(r, t) && nTrack::trkType(r, t) == TRACK_VEHICLE && nTrack::trkEnd(r, t) == -1)
-				{
-						if(nTrack::trkTrailerCount(r, t) > 0)
-					{
-							new lastIdx = nTrack::trkTrailerCount(r, t) - 1;
-							if(nTrailerEv::teTowTrackRef(r, t, lastIdx) != -1)
-								Internal_PushTrailerEvent(r, t, -1);
-					}
-				}
-			}
-			}
-			else
-			{
-				new trailerTrackRef = Internal_FindOpenTrackByRealId(r, TRACK_VEHICLE, trailerid);
-				if(trailerTrackRef == -1)
-				{
-					new Float:tx, Float:ty, Float:tz, Float:tAngle;
-					GetVehiclePos(trailerid, tx, ty, tz);
-					GetVehicleZAngle(trailerid, tAngle);
-					trailerTrackRef = Internal_OpenTrack(r, TRACK_VEHICLE, trailerid, false, -1, GetVehicleModel(trailerid), tx, ty, tz, tAngle);
-				}
-				if(trailerTrackRef != -1) Internal_PushTrailerEvent(r, trailerTrackRef, towTrackRef);
-			}
-		}
+            if(!towveh || Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid)<0) continue;
+            if(!Recording_AddVehicle(Recording:r,towveh)) continue;
+            if(trailerid) Recording_AddVehicle(Recording:r,trailerid);
+            new data[1];
+            data[0]=trailerid;
+            NG_Record(r,Internal_FindOpenTrackByRealId(r,TRACK_VEHICLE,towveh),NG_TOW,data,1,playerid);
+        }
 	}
 
 	#if defined NGR_OnTrailerUpdate
@@ -1413,250 +1127,260 @@ public OnTrailerUpdate(playerid, vehicleid)
 // Hooks de sync packets
 // ============================================================================
 
+// Pack as little-endian 32-bit words. Keep byte length for an exact tail.
+static stock NG_Wire(BitStream:bs,bytes,raw[],base)
+{
+    if(base+1+(bytes+3)/4>NG_LIMIT) return -1;
+    BS_SetReadOffset(bs,0);
+    raw[base++]=bytes;
+    for(new i;i<bytes/4;i++) BS_ReadValue(bs,PR_UINT32,raw[base++]);
+    if(bytes%4)
+    {
+        new value;
+        raw[base]=0;
+        for(new i;i<bytes%4;i++)
+        {
+            BS_ReadValue(bs,PR_UINT8,value);
+            raw[base]|=(value & 255) << (8*i);
+        }
+        base++;
+    }
+    return base;
+}
+
+static stock NG_Reject(playerid,kind)
+{
+    for(new r;r<MAX_RECORDINGS;r++)
+        if(nRec::recCapturing(r) && Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid)>=0)
+            if(!ngReject[r]++) printf("[NGR6] rejected malformed %d in %d",kind,r);
+    return 1;
+}
 IPacket:ONFOOT_SYNC(playerid, BitStream:bs)
 {
-	if(g_ActiveCaptureCount <= 0) return 1;
-	new onFoot[PR_OnFootSync];
-	BS_IgnoreBits(bs, 8);
-	BS_ReadOnFootSync(bs, onFoot);
-
-	for(new r = 0; r < MAX_RECORDINGS; r++)
-	{
-		if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-
-		new t = Internal_FindOpenTrackByRealId(r, TRACK_PLAYER, playerid);
-		if(t == -1) continue;
-
-		Internal_PushFootFrame(r, t, onFoot);
-	}
-	return 1;
+    if(!g_ActiveCaptureCount) return 1;
+    new bytes,offset;
+    BS_GetNumberOfBytesUsed(bs,bytes);
+    if(bytes<69) return NG_Reject(playerid,207);
+    BS_GetReadOffset(bs,offset);
+    BS_SetReadOffset(bs,8);
+    new a[PR_OnFootSync];
+    BS_ReadOnFootSync(bs,a);
+    new raw[NG_LIMIT];
+    for(new j;j<sizeof a;j++) raw[j]=a[PR_OnFootSync:j];
+    new rawSize=NG_Wire(bs,bytes,raw,sizeof a);
+    BS_SetReadOffset(bs,offset);
+    if(rawSize<0) return NG_Reject(playerid,0);
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recCapturing(r)) continue;
+        new t=Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid);
+        if(t<0) continue;
+        NG_Record(r,t,207,raw,rawSize,-1);
+    }
+    return 1;
 }
 
 IPacket:DRIVER_SYNC(playerid, BitStream:bs)
 {
-	if(g_ActiveCaptureCount <= 0) return 1;
-	new inCar[PR_InCarSync];
-	BS_IgnoreBits(bs, 8);
-	BS_ReadInCarSync(bs, inCar);
+    if(!g_ActiveCaptureCount) return 1;
+    new bytes,offset;
+    BS_GetNumberOfBytesUsed(bs,bytes);
+    if(bytes<64) return NG_Reject(playerid,200);
+    BS_GetReadOffset(bs,offset);
+    BS_SetReadOffset(bs,8);
+    new a[PR_InCarSync];
+    BS_ReadInCarSync(bs,a);
+    new raw[NG_LIMIT];
+    for(new j;j<sizeof a;j++) raw[j]=a[PR_InCarSync:j];
+    new rawSize=NG_Wire(bs,bytes,raw,sizeof a);
+    BS_SetReadOffset(bs,offset);
+    if(rawSize<0) return NG_Reject(playerid,0);
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recCapturing(r)) continue;
+        new t=Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid);
+        if(t<0) continue;
+        new vehicleSerial=-1;
+        if(Recording_AddVehicle(Recording:r,a[PR_vehicleId]))
+        {
+            new vt=Internal_FindOpenTrackByRealId(r,TRACK_VEHICLE,a[PR_vehicleId]);
+            if(vt>=0) vehicleSerial=ngSerial[r][vt];
+        }
+        NG_Record(r,t,200,raw,rawSize,vehicleSerial);
+    }
+    return 1;
+}
 
-	new vehid = GetPlayerVehicleID(playerid);
-
-	for(new r = 0; r < MAX_RECORDINGS; r++)
-	{
-		if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-
-		new t = Internal_FindOpenTrackByRealId(r, TRACK_PLAYER, playerid);
-		if(t == -1) continue;
-
-		new vehTrackRef = -1;
-		if(vehid != 0)
-		{
-			vehTrackRef = Internal_FindOpenTrackByRealId(r, TRACK_VEHICLE, vehid);
-
-			// Abre el track del vehiculo si el jugador ya estaba arriba al
-			// iniciar la Recording (nunca disparo OnVehicleStreamIn).
-			if(vehTrackRef == -1 && (nRec::recIncludeEmptyVehicles(r) || Internal_IsVehicleOccupied(vehid)))
-			{
-				new Float:vx, Float:vy, Float:vz, Float:vAngle;
-				GetVehiclePos(vehid, vx, vy, vz);
-				GetVehicleZAngle(vehid, vAngle);
-				vehTrackRef = Internal_OpenTrack(r, TRACK_VEHICLE, vehid, false, -1, GetVehicleModel(vehid), vx, vy, vz, vAngle);
-			}
-		}
-		Internal_PushCarFrame(r, t, inCar, vehTrackRef);
-	}
-	return 1;
+IPacket:PASSENGER_SYNC_PACKET(playerid, BitStream:bs)
+{
+    if(!g_ActiveCaptureCount) return 1;
+    new bytes,offset;
+    BS_GetNumberOfBytesUsed(bs,bytes);
+    if(bytes<25) return NG_Reject(playerid,211);
+    BS_GetReadOffset(bs,offset);
+    BS_SetReadOffset(bs,8);
+    new a[PR_PassengerSync];
+    BS_ReadPassengerSync(bs,a);
+    new raw[NG_LIMIT];
+    for(new j;j<sizeof a;j++) raw[j]=a[PR_PassengerSync:j];
+    new rawSize=NG_Wire(bs,bytes,raw,sizeof a);
+    BS_SetReadOffset(bs,offset);
+    if(rawSize<0) return NG_Reject(playerid,0);
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recCapturing(r)) continue;
+        new t=Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid);
+        if(t<0) continue;
+        new vehicleSerial=-1;
+        if(Recording_AddVehicle(Recording:r,a[PR_vehicleId]))
+        {
+            new vt=Internal_FindOpenTrackByRealId(r,TRACK_VEHICLE,a[PR_vehicleId]);
+            if(vt>=0) vehicleSerial=ngSerial[r][vt];
+        }
+        NG_Record(r,t,211,raw,rawSize,vehicleSerial);
+    }
+    return 1;
 }
 
 IPacket:AIM_SYNC_PACKET(playerid, BitStream:bs)
 {
-	if(g_ActiveCaptureCount <= 0) return 1;
-	new aim[PR_AimSync];
-	BS_IgnoreBits(bs, 8);
-	BS_ReadAimSync(bs, aim);
-
-	for(new r = 0; r < MAX_RECORDINGS; r++)
-	{
-		if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-
-		new t = Internal_FindOpenTrackByRealId(r, TRACK_PLAYER, playerid);
-		if(t == -1) continue;
-
-		Internal_PushAimEvent(r, t, aim);
-	}
-	return 1;
+    if(!g_ActiveCaptureCount) return 1;
+    new bytes,offset;
+    BS_GetNumberOfBytesUsed(bs,bytes);
+    if(bytes<32) return NG_Reject(playerid,203);
+    BS_GetReadOffset(bs,offset);
+    BS_SetReadOffset(bs,8);
+    new a[PR_AimSync];
+    BS_ReadAimSync(bs,a);
+    new raw[NG_LIMIT];
+    for(new j;j<sizeof a;j++) raw[j]=a[PR_AimSync:j];
+    new rawSize=NG_Wire(bs,bytes,raw,sizeof a);
+    BS_SetReadOffset(bs,offset);
+    if(rawSize<0) return NG_Reject(playerid,0);
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recCapturing(r)) continue;
+        new t=Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid);
+        if(t<0) continue;
+        NG_Record(r,t,203,raw,rawSize,playerid);
+    }
+    return 1;
 }
 
 IPacket:BULLET_SYNC_PACKET(playerid, BitStream:bs)
 {
-	if(g_ActiveCaptureCount <= 0) return 1;
-	new bullet[PR_BulletSync];
-	BS_IgnoreBits(bs, 8);
-	BS_ReadBulletSync(bs, bullet);
-
-	for(new r = 0; r < MAX_RECORDINGS; r++)
-	{
-		if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-
-		new t = Internal_FindOpenTrackByRealId(r, TRACK_PLAYER, playerid);
-		if(t == -1) continue;
-
-		Internal_PushBulletEvent(r, t, bullet);
-	}
-	return 1;
+    if(!g_ActiveCaptureCount) return 1;
+    new bytes,offset;
+    BS_GetNumberOfBytesUsed(bs,bytes);
+    if(bytes<41) return NG_Reject(playerid,206);
+    BS_GetReadOffset(bs,offset);
+    BS_SetReadOffset(bs,8);
+    new a[PR_BulletSync];
+    BS_ReadBulletSync(bs,a);
+    new raw[NG_LIMIT];
+    for(new j;j<sizeof a;j++) raw[j]=a[PR_BulletSync:j];
+    new rawSize=NG_Wire(bs,bytes,raw,sizeof a);
+    BS_SetReadOffset(bs,offset);
+    if(rawSize<0) return NG_Reject(playerid,0);
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recCapturing(r)) continue;
+        new t=Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid);
+        if(t<0) continue;
+        NG_Record(r,t,206,raw,rawSize,playerid);
+    }
+    return 1;
 }
 
-// UNOCCUPIED_SYNC: fisica de un vehiculo sin conductor.
-// Campos: PR_vehicleId, PR_seatId, PR_roll[3], PR_direction[3],
-//         PR_position[3], PR_velocity[3], PR_angularVelocity[3], PR_vehicleHealth.
 IPacket:UNOCCUPIED_SYNC(playerid, BitStream:bs)
 {
-	if(g_ActiveCaptureCount <= 0) return 1;
-	#pragma unused playerid
-	new unoccupied[PR_UnoccupiedSync];
-	BS_IgnoreBits(bs, 8);
-	BS_ReadUnoccupiedSync(bs, unoccupied);
-
-	new vehicleid = unoccupied[PR_vehicleId];
-
-	for(new r = 0; r < MAX_RECORDINGS; r++)
-	{
-		if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-
-		new t = Internal_FindOpenTrackByRealId(r, TRACK_VEHICLE, vehicleid);
-		if(t == -1)
-		{
-			if(!nRec::recIncludeEmptyVehicles(r)) continue;
-			if(!IsVehicleStreamedIn(vehicleid, nRec::recFocusPlayer(r))) continue;
-			new Float:vx, Float:vy, Float:vz, Float:vAngle;
-			GetVehiclePos(vehicleid, vx, vy, vz);
-			GetVehicleZAngle(vehicleid, vAngle);
-			t = Internal_OpenTrack(r, TRACK_VEHICLE, vehicleid, false, -1, GetVehicleModel(vehicleid), vx, vy, vz, vAngle);
-			if(t == -1) continue;
-		}
-
-		Internal_PushVehFrame(r, t,
-			unoccupied[PR_position][0], unoccupied[PR_position][1], unoccupied[PR_position][2],
-			unoccupied[PR_velocity][0], unoccupied[PR_velocity][1], unoccupied[PR_velocity][2],
-			Float:unoccupied[PR_vehicleHealth],
-			unoccupied[PR_roll][0], unoccupied[PR_roll][1], unoccupied[PR_roll][2],
-			unoccupied[PR_direction][0], unoccupied[PR_direction][1], unoccupied[PR_direction][2],
-			unoccupied[PR_angularVelocity][0], unoccupied[PR_angularVelocity][1], unoccupied[PR_angularVelocity][2]
-		);
-	}
-	return 1;
+    if(!g_ActiveCaptureCount) return 1;
+    new bytes,offset;
+    BS_GetNumberOfBytesUsed(bs,bytes);
+    if(bytes<68) return NG_Reject(playerid,209);
+    BS_GetReadOffset(bs,offset);
+    BS_SetReadOffset(bs,8);
+    new a[PR_UnoccupiedSync];
+    BS_ReadUnoccupiedSync(bs,a);
+    new raw[NG_LIMIT];
+    for(new j;j<sizeof a;j++) raw[j]=a[PR_UnoccupiedSync:j];
+    new rawSize=NG_Wire(bs,bytes,raw,sizeof a);
+    BS_SetReadOffset(bs,offset);
+    if(rawSize<0) return NG_Reject(playerid,0);
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recCapturing(r)) continue;
+        new t=Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid);
+        new id=a[PR_vehicleId];
+        new vt=Internal_FindOpenTrackByRealId(r,TRACK_VEHICLE,id);
+        if(vt<0)
+        {
+            if(t<0 && !(nRec::recIncludeEmptyVehicles(r) && IsVehicleStreamedIn(id,nRec::recFocusPlayer(r)))) continue;
+            if(!Recording_AddVehicle(Recording:r,id)) { NG_Fail(r,9); continue; }
+            vt=Internal_FindOpenTrackByRealId(r,TRACK_VEHICLE,id);
+        }
+        t=vt;
+        NG_Record(r,t,209,raw,rawSize,playerid);
+    }
+    return 1;
 }
 
-// TRAILER_SYNC: fisica de un trailer (enganchado o suelto).
-// Campos: PR_trailerId, PR_position[3], PR_quaternion[4], PR_velocity[3], PR_angularVelocity[3].
-// No trae roll/direction (usa quaternion), por eso se almacenan {0,0,0} en ambos.
 IPacket:TRAILER_SYNC(playerid, BitStream:bs)
 {
-	if(g_ActiveCaptureCount <= 0) return 1;
-	#pragma unused playerid
-	new trailer[PR_TrailerSync];
-	BS_IgnoreBits(bs, 8);
-	BS_ReadTrailerSync(bs, trailer);
-
-	new trailerid = trailer[PR_trailerId];
-
-	for(new r = 0; r < MAX_RECORDINGS; r++)
-	{
-		if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-
-		new t = Internal_FindOpenTrackByRealId(r, TRACK_VEHICLE, trailerid);
-		if(t == -1)
-		{
-			if(!nRec::recIncludeEmptyVehicles(r)) continue;
-			new Float:vx, Float:vy, Float:vz, Float:vAngle;
-			GetVehiclePos(trailerid, vx, vy, vz);
-			GetVehicleZAngle(trailerid, vAngle);
-			t = Internal_OpenTrack(r, TRACK_VEHICLE, trailerid, false, -1, GetVehicleModel(trailerid), vx, vy, vz, vAngle);
-			if(t == -1) continue;
-		}
-
-		// TRAILER_SYNC no trae roll/direction, se pasan {0,0,0}.
-		// Ghost_ApplyUnoccupied los interpreta como "sin dato, no tocar rotacion".
-		Internal_PushVehFrame(r, t,
-			trailer[PR_position][0], trailer[PR_position][1], trailer[PR_position][2],
-			trailer[PR_velocity][0], trailer[PR_velocity][1], trailer[PR_velocity][2],
-			1000.0, // TRAILER_SYNC no trae vida, se asume completa
-			0.0, 0.0, 0.0,
-			0.0, 0.0, 0.0,
-			trailer[PR_angularVelocity][0], trailer[PR_angularVelocity][1], trailer[PR_angularVelocity][2]
-		);
-	}
-	return 1;
+    if(!g_ActiveCaptureCount) return 1;
+    new bytes,offset;
+    BS_GetNumberOfBytesUsed(bs,bytes);
+    if(bytes<55) return NG_Reject(playerid,210);
+    BS_GetReadOffset(bs,offset);
+    BS_SetReadOffset(bs,8);
+    new a[PR_TrailerSync];
+    BS_ReadTrailerSync(bs,a);
+    new raw[NG_LIMIT];
+    for(new j;j<sizeof a;j++) raw[j]=a[PR_TrailerSync:j];
+    new rawSize=NG_Wire(bs,bytes,raw,sizeof a);
+    BS_SetReadOffset(bs,offset);
+    if(rawSize<0) return NG_Reject(playerid,0);
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recCapturing(r)) continue;
+        new t=Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid);
+        new id=a[PR_trailerId];
+        new vt=Internal_FindOpenTrackByRealId(r,TRACK_VEHICLE,id);
+        if(vt<0)
+        {
+            if(t<0 && !(nRec::recIncludeEmptyVehicles(r) && IsVehicleStreamedIn(id,nRec::recFocusPlayer(r)))) continue;
+            if(!Recording_AddVehicle(Recording:r,id)) { NG_Fail(r,9); continue; }
+            vt=Internal_FindOpenTrackByRealId(r,TRACK_VEHICLE,id);
+        }
+        t=vt;
+        NG_Record(r,t,210,raw,rawSize,playerid);
+    }
+    return 1;
 }
 
-// PASSENGER_SYNC: estado (no posicion) de un pasajero.
-IPacket:PASSENGER_SYNC_PACKET(playerid, BitStream:bs)
-{
-	if(g_ActiveCaptureCount <= 0) return 1;
-	new passenger[PR_PassengerSync];
-	BS_IgnoreBits(bs, 8);
-	BS_ReadPassengerSync(bs, passenger);
-
-	new vehid = passenger[PR_vehicleId];
-	new seat = passenger[PR_seatId];
-
-	for(new r = 0; r < MAX_RECORDINGS; r++)
-	{
-		if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-
-		new t = Internal_FindOpenTrackByRealId(r, TRACK_PLAYER, playerid);
-		if(t == -1) continue;
-
-		nTrack::trkIsPassenger(r, t) = true;
-		nTrack::trkSeatId(r, t) = seat;
-
-		new vehTrackRef = Internal_FindOpenTrackByRealId(r, TRACK_VEHICLE, vehid);
-		if(vehTrackRef == -1 && (nRec::recIncludeEmptyVehicles(r) || Internal_IsVehicleOccupied(vehid)))
-		{
-			new Float:vx, Float:vy, Float:vz, Float:vAngle;
-			GetVehiclePos(vehid, vx, vy, vz);
-			GetVehicleZAngle(vehid, vAngle);
-			vehTrackRef = Internal_OpenTrack(r, TRACK_VEHICLE, vehid, false, -1, GetVehicleModel(vehid), vx, vy, vz, vAngle);
-		}
-
-		Internal_PushPassengerFrame(r, t, passenger, vehTrackRef);
-	}
-	return 1;
-}
-
-// WEAPONS_UPDATE: cambio de arma/municion de un slot.
 IPacket:WEAPONS_UPDATE_PACKET(playerid, BitStream:bs)
 {
-	if(g_ActiveCaptureCount <= 0) return 1;
-
-	// SA-MP 0.3.7 WeaponsUpdate (204): uint8 pktId, uint16 targetPlayer, uint16 targetActor, then {uint8 slot, uint8 weaponId, uint16 ammo}*
-	BS_IgnoreBits(bs, 8 + 16 + 16);
-
-	new count = 0, slotId, weaponid[13], ammo[13];
-	new unreadBits;
-	BS_GetNumberOfUnreadBits(bs, unreadBits);
-	while(unreadBits >= 32 && count < 13)
-	{
-		BS_ReadValue(bs, PR_UINT8, slotId, PR_UINT8, weaponid[count], PR_UINT16, ammo[count]);
-		#pragma unused slotId
-		count++;
-		unreadBits -= 32;
-	}
-	if(count == 0) return 1;
-
-	for(new r = 0; r < MAX_RECORDINGS; r++)
-	{
-		if(!nRec::recSlotUsed(r) || !nRec::recCapturing(r)) continue;
-
-		new t = Internal_FindOpenTrackByRealId(r, TRACK_PLAYER, playerid);
-		if(t == -1) continue;
-
-		for(new i = 0; i < count; i++)
-		{
-			Internal_PushWeaponEvent(r, t, weaponid[i], ammo[i]);
-		}
-	}
-	return 1;
+    if(!g_ActiveCaptureCount) return 1;
+    new bytes,offset;
+    BS_GetNumberOfBytesUsed(bs,bytes);
+    if(bytes<5 || (bytes-5)%4 || bytes>57) return NG_Reject(playerid,204);
+    BS_GetReadOffset(bs,offset);
+    BS_SetReadOffset(bs,8);
+    new a[PR_WeaponsUpdate];
+    BS_ReadWeaponsUpdate(bs,a);
+    new raw[NG_LIMIT];
+    for(new j;j<sizeof a;j++) raw[j]=a[PR_WeaponsUpdate:j];
+    new rawSize=NG_Wire(bs,bytes,raw,sizeof a);
+    BS_SetReadOffset(bs,offset);
+    if(rawSize<0) return NG_Reject(playerid,0);
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recCapturing(r)) continue;
+        new t=Internal_FindOpenTrackByRealId(r,TRACK_PLAYER,playerid);
+        if(t<0) continue;
+        NG_Record(r,t,204,raw,rawSize,playerid);
+    }
+    return 1;
 }
 
 //      _____  _           __     ______          _____ _  __
@@ -1675,7 +1399,7 @@ static stock Internal_SpawnTrackGhost(recslot, trackindex)
 	{
 		new Ghost:g = Ghost_Create(
 			nTrack::trkSkin(recslot, trackindex),
-			nTrack::trkSpawnX(recslot, trackindex), nTrack::trkSpawnY(recslot, trackindex), nTrack::trkSpawnZ(recslot, trackindex)
+			nTrack::trkSpawnX(recslot, trackindex), nTrack::trkSpawnY(recslot, trackindex), nTrack::trkSpawnZ(recslot, trackindex), .ownerid=ngOwner[recslot]
 		);
 		nTrack::trkPlayGhost(recslot, trackindex) = g;
 		ok = Ghost_IsValid(g);
@@ -1685,7 +1409,7 @@ static stock Internal_SpawnTrackGhost(recslot, trackindex)
 		new GhostVehicle:v = Ghost_CreateVehicle(
 			nTrack::trkModel(recslot, trackindex),
 			nTrack::trkSpawnX(recslot, trackindex), nTrack::trkSpawnY(recslot, trackindex), nTrack::trkSpawnZ(recslot, trackindex),
-			.angle = nTrack::trkSpawnAngle(recslot, trackindex)
+			.angle = nTrack::trkSpawnAngle(recslot, trackindex), .ownerid=ngOwner[recslot]
 		);
 		nTrack::trkPlayVehicle(recslot, trackindex) = v;
 		ok = Ghost_IsVehicleValid(v);
@@ -1727,7 +1451,7 @@ static stock Internal_ApplyTrackFrame(recslot, trackindex, frameidx)
 	}
 	else if(type == FRAME_TYPE_CAR)
 	{
-		if(!Ghost_IsInVehicle(g) && vehTrackRef != -1 && vehTrackRef < MAX_TRACKS_PER_RECORDING && nTrack::trkPlaySpawned(recslot, vehTrackRef))
+		if(!Ghost_IsInVehicle(g) && vehTrackRef >= 0 && vehTrackRef < nRec::recTrackCount(recslot) && nTrack::trkPlaySpawned(recslot, vehTrackRef))
 		{
 			new GhostVehicle:v = nTrack::trkPlayVehicle(recslot, vehTrackRef);
 			if(Ghost_IsVehicleValid(v)) Ghost_EnterVehicle(g, v);
@@ -1736,7 +1460,7 @@ static stock Internal_ApplyTrackFrame(recslot, trackindex, frameidx)
 	}
 	else // FRAME_TYPE_PASSENGER
 	{
-		if(!Ghost_IsInVehicle(g) && vehTrackRef != -1 && vehTrackRef < MAX_TRACKS_PER_RECORDING && nTrack::trkPlaySpawned(recslot, vehTrackRef))
+		if(!Ghost_IsInVehicle(g) && vehTrackRef >= 0 && vehTrackRef < nRec::recTrackCount(recslot) && nTrack::trkPlaySpawned(recslot, vehTrackRef))
 		{
 			new GhostVehicle:v = nTrack::trkPlayVehicle(recslot, vehTrackRef);
 			if(Ghost_IsVehicleValid(v)) Ghost_EnterVehicle(g, v, seat);
@@ -1784,10 +1508,12 @@ static stock Internal_UpdateTrackPlayback(recslot, trackindex, elapsed)
 	new tStart = nTrack::trkStart(recslot, trackindex);
 	new tEnd = nTrack::trkEnd(recslot, trackindex);
 
+    if(tEnd!=-1 && elapsed>=tEnd && !nTrack::trkPlaySpawned(recslot,trackindex)) return;
 	if(!nTrack::trkPlaySpawned(recslot, trackindex))
 	{
 		if(elapsed < tStart) return;
 		Internal_SpawnTrackGhost(recslot, trackindex);
+        if(!nTrack::trkPlaySpawned(recslot,trackindex)) return;
 	}
 
 	new trackElapsed = elapsed - tStart;
@@ -2009,13 +1735,17 @@ public Internal_PlaybackTick()
 	Ejemplo:
 		Recording_Play(rec);
 */
-stock bool:Recording_Play(Recording:rec)
+stock bool:Recording_Play(Recording:rec, viewer=-1)
 {
 	if(!Recording_IsValid(rec)) return false;
 	if(Recording_IsCapturing(rec)) return false;
 
 	new slot = _:rec;
 	if(nRec::recIsPlaying(slot)) return false;
+    if(viewer!=-1 && !IsPlayerConnected(viewer)) return false;
+    if(ngrSession[slot][ngLive] && (ngrSession[slot][ngLoading] || (ngrSession[slot][ngBad] && !ngrSession[slot][ngRecover]))) return false;
+    ngOwner[slot]=viewer;
+    if(ngrSession[slot][ngLive]) return NG_PlayFull(rec,viewer)!=0;
 
 	for(new t = 0, count = nRec::recTrackCount(slot); t < count; t++)
 	{
@@ -2052,6 +1782,7 @@ stock bool:Recording_StopPlayback(Recording:rec)
 	if(!Recording_IsValid(rec)) return false;
 	if(!nRec::recIsPlaying(_:rec)) return false;
 
+    if(ngrSession[_:rec][ngLive]) return NG_StopFull(_:rec)!=0;
 	Internal_StopPlaybackBySlot(_:rec);
 	return true;
 }
@@ -2080,135 +1811,40 @@ static stock Internal_BuildSavePath(dest[], len, const filename[])
 
 // Vuelca 'elementCount' elementos (de 'fieldCount' celdas cada uno) desde un
 // buffer malloc'd al fichero, en tandas de COPY_CHUNK_CELLS.
-static stock Internal_WriteBufferBlock(File:file, Alloc:buf, fieldCount, elementCount)
+stock bool:Recording_SaveToFile(Recording:rec,const filename[])
 {
-	new totalCells = elementCount * fieldCount;
-	if(totalCells <= 0) return;
-
-	new tmp[COPY_CHUNK_CELLS];
-	new written = 0;
-	while(written < totalCells)
-	{
-		new chunk = totalCells - written;
-		if(chunk > COPY_CHUNK_CELLS) chunk = COPY_CHUNK_CELLS;
-		Malloc_GetA(tmp, chunk, buf, written);
-		fblockwrite(file, tmp, chunk);
-		written += chunk;
-	}
-}
-
-/*
-	Recording_SaveToFile
-	Exporta una Recording ya detenida a un fichero binario.
-
-	Parametros:
-		&Recording:rec - Sesion a exportar (debe estar detenida)
-		filename[] - Solo el nombre del fichero (ej. "escena1.rec"),
-		             sin carpeta. Se guarda dentro de RECORDING_SAVE_FOLDER.
-
-	Retorna:
-		true si se guardo correctamente
-
-	Ejemplo:
-		Recording_SaveToFile(rec, "pelea_2026_08_26.rec");
-*/
-stock bool:Recording_SaveToFile(Recording:rec, const filename[])
-{
-	if(!Recording_IsValid(rec)) return false;
-	if(Recording_IsCapturing(rec)) return false;
-
-	new slot = _:rec;
-
-	new path[128];
-	Internal_BuildSavePath(path, sizeof path, filename);
-
-	new File:file = fopen(path, io_write);
-	if(!file) return false;
-
-	new header[8];
-	header[0] = RECORDING_FILE_MAGIC;
-	header[1] = RECORDING_FILE_VERSION;
-	header[2] = nRec::recFocusPlayer(slot);
-	header[3] = _:nRec::recIncludeEmptyVehicles(slot);
-	header[4] = nRec::recDuration(slot);
-	header[5] = nRec::recTrackCount(slot);
-	header[6] = 0;
-	header[7] = 0;
-	fblockwrite(file, header, sizeof header);
-
-	for(new t = 0, count = nRec::recTrackCount(slot); t < count; t++)
-	{
-		new trkHeader[15];
-		trkHeader[0] = nTrack::trkType(slot, t);
-		trkHeader[1] = _:nTrack::trkIsFocus(slot, t);
-		trkHeader[2] = nTrack::trkRealId(slot, t);
-		trkHeader[3] = nTrack::trkSkin(slot, t);
-		trkHeader[4] = nTrack::trkModel(slot, t);
-		trkHeader[5] = nTrack::trkStart(slot, t);
-		trkHeader[6] = nTrack::trkEnd(slot, t);
-		trkHeader[7] = nTrack::trkFrameCount(slot, t);
-		trkHeader[8] = nTrack::trkAimCount(slot, t);
-		trkHeader[9] = nTrack::trkBulletCount(slot, t);
-		trkHeader[10] = _:nTrack::trkIsPassenger(slot, t);
-		trkHeader[11] = nTrack::trkSeatId(slot, t);
-		trkHeader[12] = nTrack::trkVehFrameCount(slot, t);
-		trkHeader[13] = nTrack::trkWeaponCount(slot, t);
-		trkHeader[14] = nTrack::trkTrailerCount(slot, t);
-		fblockwrite(file, trkHeader, sizeof trkHeader);
-
-		new Float:spawn[4];
-		spawn[0] = nTrack::trkSpawnX(slot, t);
-		spawn[1] = nTrack::trkSpawnY(slot, t);
-		spawn[2] = nTrack::trkSpawnZ(slot, t);
-		spawn[3] = nTrack::trkSpawnAngle(slot, t);
-		fblockwrite(file, _:spawn, sizeof spawn);
-
-		Internal_WriteBufferBlock(file, FRAME_BUF[slot][t], FRAME_FIELD_COUNT, trkHeader[7]);
-		Internal_WriteBufferBlock(file, AIM_BUF[slot][t], AIM_FIELD_COUNT, trkHeader[8]);
-		Internal_WriteBufferBlock(file, BULLET_BUF[slot][t], BULLET_FIELD_COUNT, trkHeader[9]);
-		Internal_WriteBufferBlock(file, VEH_FRAME_BUF[slot][t], VEH_FRAME_FIELD_COUNT, trkHeader[12]);
-		Internal_WriteBufferBlock(file, WEAPON_BUF[slot][t], WEAPON_FIELD_COUNT, trkHeader[13]);
-		Internal_WriteBufferBlock(file, TRAILER_BUF[slot][t], TRAILER_FIELD_COUNT, trkHeader[14]);
-	}
-
-	fclose(file);
-	return true;
+    if(!Recording_IsComplete(rec)) return false;
+    if(!NG_Copy(_:rec,filename))
+    {
+        if(ngrSession[_:rec][ngTemp])
+        {
+            ngrSession[_:rec][ngTemp]=false;
+            printf("[NGR6] export failed. Kept original at %s",ngrSession[_:rec][ngName]);
+        }
+        return false;
+    }
+    return true;
 }
 
 // Lee 'savedCount' elementos de un buffer malloc'd desde fichero, en tandas.
 // Si el fichero tiene mas elementos de los que soporta este build, salta los
 // que sobran con fseek para no desalinear el resto del fichero.
-static stock Internal_ReadBufferBlock(File:file, &Alloc:buf, &cap, fieldCount, savedCount, initialCap, hardCeiling)
+static stock Internal_ReadBufferBlock(File:file,&Alloc:buf,&cap,fieldCount,savedCount,remaining)
 {
-	new toRead = (savedCount > hardCeiling) ? hardCeiling : savedCount;
-
-	if(toRead > 0)
-	{
-		if(!Internal_EnsureCapacity(buf, cap, toRead, fieldCount, initialCap, hardCeiling))
-		{
-			toRead = 0;
-		}
-		else
-		{
-			new totalCells = toRead * fieldCount;
-			new tmp[COPY_CHUNK_CELLS];
-			new readCells = 0;
-			while(readCells < totalCells)
-			{
-				new chunk = totalCells - readCells;
-				if(chunk > COPY_CHUNK_CELLS) chunk = COPY_CHUNK_CELLS;
-				fblockread(file, tmp, chunk);
-				Malloc_SetA(buf, readCells, tmp, chunk);
-				readCells += chunk;
-			}
-		}
-	}
-
-	if(savedCount > toRead)
-	{
-		fseek(file, (savedCount - toRead) * fieldCount * 4, seek_current);
-	}
-	return toRead;
+    if(savedCount<0 || savedCount>remaining/4/fieldCount) return -1;
+    if(!savedCount) return 0;
+    new total=savedCount*fieldCount;
+    buf=malloc(total);
+    if(buf==NO_ALLOC) return -1;
+    cap=savedCount;
+    new tmp[COPY_CHUNK_CELLS];
+    for(new pos;pos<total;pos+=sizeof tmp)
+    {
+        new count=min(sizeof tmp,total-pos);
+        if(fblockread(file,tmp,count)!=count) return -1;
+        Malloc_SetA(buf,pos,tmp,count);
+    }
+    return savedCount;
 }
 
 /*
@@ -2230,8 +1866,9 @@ static stock Internal_ReadBufferBlock(File:file, &Alloc:buf, &cap, fieldCount, s
 		new Recording:rec = Recording_LoadFromFile("pelea_2026_08_26.rec");
 		if(Recording_IsValid(rec)) Recording_Play(rec);
 */
-stock Recording:Recording_LoadFromFile(const filename[])
+stock Recording:Recording_LoadFromFile(const filename[],bool:recover=false,bool:deferred=false)
 {
+    if(!NG_Name(filename)) return INVALID_RECORDING_ID;
 	new path[128];
 	Internal_BuildSavePath(path, sizeof path, filename);
 
@@ -2241,12 +1878,25 @@ stock Recording:Recording_LoadFromFile(const filename[])
 	new header[8];
 	if(fblockread(file, header, sizeof header) != sizeof header) { fclose(file); return INVALID_RECORDING_ID; }
 	if(header[0] != RECORDING_FILE_MAGIC) { fclose(file); return INVALID_RECORDING_ID; }
-	if(header[1] != RECORDING_FILE_VERSION) { fclose(file); return INVALID_RECORDING_ID; }
+    if(header[1]==NG_VERSION)
+    {
+        fclose(file);
+        new freeSlot=Internal_FindFreeRecordingSlot();
+        if(freeSlot==-1) return INVALID_RECORDING_ID;
+        return NG_Load(freeSlot,filename,header,recover,deferred);
+    }
+    if(header[4]<0 || header[5]<0 || header[5]>MAX_TRACKS_PER_RECORDING) { fclose(file); return INVALID_RECORDING_ID; }
+	if(header[1] != NG_LEGACY_VERSION) { fclose(file); return INVALID_RECORDING_ID; }
 
 	new slot = Internal_FindFreeRecordingSlot();
 	if(slot == -1) { fclose(file); return INVALID_RECORDING_ID; }
 
 	nRec::recSlotUsed(slot) = true;
+    NG_Init(slot,filename);
+    ngrSession[slot][ngLive]=false;
+    nRec::recTrackCount(slot)=0;
+    new bool:invalid=false, consumed=32, fileBytes=flength(file);
+    fseek(file,32,seek_start);
 	nRec::recCapturing(slot) = false;
 	nRec::recFocusPlayer(slot) = header[2];
 	nRec::recIncludeEmptyVehicles(slot) = bool:header[3];
@@ -2260,10 +1910,11 @@ stock Recording:Recording_LoadFromFile(const filename[])
 	for(new t = 0; t < loadTrackCount; t++)
 	{
 		new trkHeader[15];
-		if(fblockread(file, trkHeader, sizeof trkHeader) != sizeof trkHeader) { loadTrackCount = t; break; }
+		if(fblockread(file, trkHeader, sizeof trkHeader) != sizeof trkHeader) { invalid=true; break; }
 
 		new Float:spawn[4];
-		fblockread(file, _:spawn, sizeof spawn);
+        if(fblockread(file,_:spawn,sizeof spawn)!=sizeof spawn || trkHeader[0]<0 || trkHeader[0]>1 || trkHeader[5]<0 || trkHeader[6]<-1 || trkHeader[6]>header[4]) { invalid=true; break; }
+        consumed+=76;
 
 		nTrack::trkActive(slot, t) = true;
 		nTrack::trkType(slot, t) = trkHeader[0];
@@ -2280,12 +1931,24 @@ stock Recording:Recording_LoadFromFile(const filename[])
 		nTrack::trkIsPassenger(slot, t) = bool:trkHeader[10];
 		nTrack::trkSeatId(slot, t) = trkHeader[11];
 
-		nTrack::trkFrameCount(slot, t) = Internal_ReadBufferBlock(file, FRAME_BUF[slot][t], FRAME_CAP[slot][t], FRAME_FIELD_COUNT, trkHeader[7], RECORDING_INITIAL_FRAME_CAP, MAX_FRAMES_PER_TRACK);
-		nTrack::trkAimCount(slot, t) = Internal_ReadBufferBlock(file, AIM_BUF[slot][t], AIM_CAP[slot][t], AIM_FIELD_COUNT, trkHeader[8], RECORDING_INITIAL_AIM_CAP, MAX_AIM_EVENTS_PER_TRACK);
-		nTrack::trkBulletCount(slot, t) = Internal_ReadBufferBlock(file, BULLET_BUF[slot][t], BULLET_CAP[slot][t], BULLET_FIELD_COUNT, trkHeader[9], RECORDING_INITIAL_BULLET_CAP, MAX_BULLET_EVENTS_PER_TRACK);
-		nTrack::trkVehFrameCount(slot, t) = Internal_ReadBufferBlock(file, VEH_FRAME_BUF[slot][t], VEH_FRAME_CAP[slot][t], VEH_FRAME_FIELD_COUNT, trkHeader[12], RECORDING_INITIAL_VEH_FRAME_CAP, MAX_VEH_FRAMES_PER_TRACK);
-		nTrack::trkWeaponCount(slot, t) = Internal_ReadBufferBlock(file, WEAPON_BUF[slot][t], WEAPON_CAP[slot][t], WEAPON_FIELD_COUNT, trkHeader[13], RECORDING_INITIAL_WEAPON_CAP, MAX_WEAPON_EVENTS_PER_TRACK);
-		nTrack::trkTrailerCount(slot, t) = Internal_ReadBufferBlock(file, TRAILER_BUF[slot][t], TRAILER_CAP[slot][t], TRAILER_FIELD_COUNT, trkHeader[14], RECORDING_INITIAL_TRAILER_CAP, MAX_TRAILER_EVENTS_PER_TRACK);
+		nTrack::trkFrameCount(slot, t) = Internal_ReadBufferBlock(file, FRAME_BUF[slot][t], FRAME_CAP[slot][t], FRAME_FIELD_COUNT, trkHeader[7], fileBytes-consumed);
+        if(nTrack::trkFrameCount(slot, t)<0) { invalid=true; break; }
+        consumed+=4*nTrack::trkFrameCount(slot, t)*FRAME_FIELD_COUNT;
+		nTrack::trkAimCount(slot, t) = Internal_ReadBufferBlock(file, AIM_BUF[slot][t], AIM_CAP[slot][t], AIM_FIELD_COUNT, trkHeader[8], fileBytes-consumed);
+        if(nTrack::trkAimCount(slot, t)<0) { invalid=true; break; }
+        consumed+=4*nTrack::trkAimCount(slot, t)*AIM_FIELD_COUNT;
+		nTrack::trkBulletCount(slot, t) = Internal_ReadBufferBlock(file, BULLET_BUF[slot][t], BULLET_CAP[slot][t], BULLET_FIELD_COUNT, trkHeader[9], fileBytes-consumed);
+        if(nTrack::trkBulletCount(slot, t)<0) { invalid=true; break; }
+        consumed+=4*nTrack::trkBulletCount(slot, t)*BULLET_FIELD_COUNT;
+		nTrack::trkVehFrameCount(slot, t) = Internal_ReadBufferBlock(file, VEH_FRAME_BUF[slot][t], VEH_FRAME_CAP[slot][t], VEH_FRAME_FIELD_COUNT, trkHeader[12], fileBytes-consumed);
+        if(nTrack::trkVehFrameCount(slot, t)<0) { invalid=true; break; }
+        consumed+=4*nTrack::trkVehFrameCount(slot, t)*VEH_FRAME_FIELD_COUNT;
+		nTrack::trkWeaponCount(slot, t) = Internal_ReadBufferBlock(file, WEAPON_BUF[slot][t], WEAPON_CAP[slot][t], WEAPON_FIELD_COUNT, trkHeader[13], fileBytes-consumed);
+        if(nTrack::trkWeaponCount(slot, t)<0) { invalid=true; break; }
+        consumed+=4*nTrack::trkWeaponCount(slot, t)*WEAPON_FIELD_COUNT;
+		nTrack::trkTrailerCount(slot, t) = Internal_ReadBufferBlock(file, TRAILER_BUF[slot][t], TRAILER_CAP[slot][t], TRAILER_FIELD_COUNT, trkHeader[14], fileBytes-consumed);
+        if(nTrack::trkTrailerCount(slot, t)<0) { invalid=true; break; }
+        consumed+=4*nTrack::trkTrailerCount(slot, t)*TRAILER_FIELD_COUNT;
 
 		nTrack::trkPlaySpawned(slot, t) = false;
 		nTrack::trkPlayGhost(slot, t) = INVALID_GHOST_ID;
@@ -2300,6 +1963,13 @@ stock Recording:Recording_LoadFromFile(const filename[])
 
 	nRec::recTrackCount(slot) = loadTrackCount;
 
+    if(invalid || flength(file)!=consumed)
+    {
+        fclose(file);
+        new Recording:bad=Recording:slot;
+        Recording_Destroy(bad);
+        return INVALID_RECORDING_ID;
+    }
 	fclose(file);
 	return Recording:slot;
 }
@@ -2361,7 +2031,7 @@ enum e_SUBPLAYBACK_DATA
 	spPlayStartTick,         // GetTickCount() de arranque de ESTA sesion
 	spSubTrackCount          // cuantos tracks de la Recording entraron en la ventana
 };
-static SUBPLAYBACK_DATA[MAX_SUBPLAYBACKS][e_SUBPLAYBACK_DATA];
+new NG_SUBPLAYBACK_DATA[MAX_SUBPLAYBACKS][e_SUBPLAYBACK_DATA];
 
 // Un "sub-track" = un track de la Recording original que se solapa con la
 // ventana pedida. Cada uno tiene su propio ghost/vehiculo fantasma y sus
@@ -2379,11 +2049,15 @@ enum e_SUB_TRACK
 };
 static SUB_TRACK_DATA[MAX_SUBPLAYBACKS][MAX_SUBPLAYBACK_TRACKS][e_SUB_TRACK];
 
-#define nSP::%0(%1)      SUBPLAYBACK_DATA[%1][%0]
+#define nSP::%0(%1)      NG_SUBPLAYBACK_DATA[%1][%0]
 #define nSPT::%0(%1,%2)  SUB_TRACK_DATA[%1][%2][%0]
 
 static bool:g_SubPlaybackTimerRunning = false;
 static g_SubPlaybackTimerId = -1;
+#tryinclude "not_ghost_playback.inc"
+#if !defined NG_LOADED_not_ghost_playback
+    #include "include/not_ghost_playback.inc"
+#endif
 
 static stock Internal_FindFreeSPSlot()
 {
@@ -2447,10 +2121,10 @@ static stock bool:Internal_IsStaleTrackInWindow(recslot, trackindex, tStart, tEn
 		INVALID_SUBPLAYBACK_ID si la Recording es invalida, no hay slots
 		libres, el jugador no esta conectado, o la ventana es invalida
 */
-stock SubPlayback:Recording_PlayRange(Recording:rec, tStart, tEnd, targetplayer)
+stock SubPlayback:NG_OpenRange(Recording:rec, tStart, tEnd, targetplayer)
 {
 	if(!Recording_IsValid(rec)) return INVALID_SUBPLAYBACK_ID;
-	if(!IsPlayerConnected(targetplayer)) return INVALID_SUBPLAYBACK_ID;
+	if(targetplayer!=-1 && !IsPlayerConnected(targetplayer)) return INVALID_SUBPLAYBACK_ID;
 
 	new recslot = _:rec;
 	new spslot = Internal_FindFreeSPSlot();
@@ -2468,6 +2142,19 @@ stock SubPlayback:Recording_PlayRange(Recording:rec, tStart, tEnd, targetplayer)
 	nSP::spAbsEnd(spslot) = tEnd;
 	nSP::spPlayStartTick(spslot) = GetTickCount();
 	nSP::spSubTrackCount(spslot) = 0;
+    if(++vgGeneration[spslot]>10000000) vgGeneration[spslot]=1;
+    if(ngrSession[recslot][ngLive])
+    {
+        if(ngrSession[recslot][ngLoading] || (ngrSession[recslot][ngBad] && !ngrSession[recslot][ngRecover]) || !NG_Begin(spslot,recslot,tStart))
+        {
+            NG_End(spslot);
+            nSP::spActive(spslot)=false;
+            return INVALID_SUBPLAYBACK_ID;
+        }
+        nSP::spPlayStartTick(spslot)=GetTickCount();
+    }
+    else
+    {
 
 	new count = nRec::recTrackCount(recslot);
 	for(new t = 0; t < count && nSP::spSubTrackCount(spslot) < MAX_SUBPLAYBACK_TRACKS; t++)
@@ -2509,13 +2196,39 @@ stock SubPlayback:Recording_PlayRange(Recording:rec, tStart, tEnd, targetplayer)
 
 		nSP::spSubTrackCount(spslot) = sub + 1;
 	}
+    }
 
 	if(!g_SubPlaybackTimerRunning)
 	{
 		g_SubPlaybackTimerId = SetTimer("Internal_SubPlaybackTick", PLAYBACK_TICK_INTERVAL, true);
 		g_SubPlaybackTimerRunning = true;
 	}
-	return SubPlayback:spslot;
+    return SubPlayback:(vgGeneration[spslot]*MAX_SUBPLAYBACKS+spslot);
+}
+stock SubPlayback:Recording_PlayRange(Recording:rec,tStart,tEnd,targetplayer)
+{
+    if(!IsPlayerConnected(targetplayer)) return INVALID_SUBPLAYBACK_ID;
+    return NG_OpenRange(rec,tStart,tEnd,targetplayer);
+}
+static stock NG_PlayFull(Recording:rec,viewer)
+{
+    new SubPlayback:sp=NG_OpenRange(rec,0,Recording_GetDuration(rec),viewer);
+    if(sp==INVALID_SUBPLAYBACK_ID) return 0;
+    ngLink[_:rec]=_:sp % MAX_SUBPLAYBACKS;
+    nRec::recIsPlaying(_:rec)=true;
+    return 1;
+}
+static stock NG_StopFull(r)
+{
+    if(ngLink[r]<0) return 0;
+    Internal_StopSPBySlot(ngLink[r]);
+    return 1;
+}
+stock bool:Recording_IsRangeActive(SubPlayback:sp)
+{
+    if(_:sp<0) return false;
+    new k=_:sp % MAX_SUBPLAYBACKS;
+    return nSP::spActive(k) && vgGeneration[k]==_:sp / MAX_SUBPLAYBACKS;
 }
 
 /*
@@ -2538,9 +2251,10 @@ stock SubPlayback:Recording_PlayRecent(Recording:rec, targetplayer, msBefore = 5
 */
 stock bool:Recording_StopRange(SubPlayback:sp)
 {
-	if(_:sp < 0 || _:sp >= MAX_SUBPLAYBACKS) return false;
-	if(!nSP::spActive(_:sp)) return false;
-	Internal_StopSPBySlot(_:sp);
+    if(!Recording_IsRangeActive(sp)) return false;
+    Internal_StopSPBySlot(_:sp % MAX_SUBPLAYBACKS);
+
+
 	return true;
 }
 
@@ -2646,6 +2360,7 @@ static stock Internal_ApplySPFrame(spslot, sub, frameidx)
 
 static stock Internal_StopSPBySlot(spslot)
 {
+    if(ngrSession[nSP::spRecSlot(spslot)][ngLive]) NG_End(spslot);
 	for(new s = 0, n = nSP::spSubTrackCount(spslot); s < n; s++)
 	{
 		if(nSPT::spSpawned(spslot, s)) Internal_DespawnSPGhost(spslot, s);
@@ -2696,12 +2411,24 @@ public Internal_SubPlaybackTick()
 		new elapsed = nSP::spAbsStart(k) + (GetTickCount() - nSP::spPlayStartTick(k));
 		new bool:finished = (elapsed >= nSP::spAbsEnd(k));
 		if(finished) elapsed = nSP::spAbsEnd(k);
+        if(ngrSession[recslot][ngLive])
+        {
+            if(!NG_Advance(k,elapsed,false))
+            {
+                vgMiss[k]++;
+                printf("[NGR6] playback read error %d",recslot);
+                finished=true;
+            }
+            if(finished) Internal_StopSPBySlot(k);
+            continue;
+        }
 
 		for(new s = 0, n = nSP::spSubTrackCount(k); s < n; s++)
 		{
 			new t = nSPT::spTrackRef(k, s);
 			new tStartTrack = nTrack::trkStart(recslot, t);
 
+            if(nTrack::trkEnd(recslot,t)!=-1 && elapsed>=nTrack::trkEnd(recslot,t) && !nSPT::spSpawned(k,s)) continue;
 			if(!nSPT::spSpawned(k, s))
 			{
 				if(elapsed < tStartTrack) continue;
@@ -2858,10 +2585,16 @@ public Internal_SubPlaybackTick()
 */
 stock Ghost:Recording_GetRangeGhost(SubPlayback:sp, realplayerid = INVALID_PLAYER_ID)
 {
-	if(_:sp < 0 || _:sp >= MAX_SUBPLAYBACKS) return INVALID_GHOST_ID;
-	if(!nSP::spActive(_:sp)) return INVALID_GHOST_ID;
+    if(!Recording_IsRangeActive(sp)) return INVALID_GHOST_ID;
+    new spslot=_:sp % MAX_SUBPLAYBACKS;
+    if(ngrSession[nSP::spRecSlot(spslot)][ngLive])
+    {
+        for(new t;t<MAX_TRACKS_PER_RECORDING;t++)
+            if(ngrVisual[spslot][t][vgOn] && ngrVisual[spslot][t][vgType]==TRACK_PLAYER && (realplayerid==INVALID_PLAYER_ID || ngrVisual[spslot][t][vgReal]==realplayerid))
+                return ngrVisual[spslot][t][vgPlayer];
+        return INVALID_GHOST_ID;
+    }
 
-	new spslot = _:sp;
 	new recslot = nSP::spRecSlot(spslot);
 
 	for(new s = 0, n = nSP::spSubTrackCount(spslot); s < n; s++)
@@ -2899,7 +2632,7 @@ public Internal_StopSubPlaybacksForRec(recslot)
 	{
 		if(nSP::spActive(k) && nSP::spRecSlot(k) == recslot)
 		{
-			Recording_StopRange(SubPlayback:k);
+            Internal_StopSPBySlot(k);
 		}
 	}
 	return 1;
@@ -2918,6 +2651,8 @@ public OnPlayerDisconnect(playerid, reason)
 {
 	for(new r = 0; r < MAX_RECORDINGS; r++)
 	{
+        if(nRec::recIsPlaying(r) && ngOwner[r]==playerid) Recording_StopPlayback(Recording:r);
+        if(nRec::recCapturing(r) && nRec::recFocusPlayer(r)!=playerid) Recording_RemovePlayer(Recording:r,playerid);
 		if(nRec::recSlotUsed(r) && nRec::recCapturing(r) && nRec::recFocusPlayer(r) == playerid)
 		{
 			new Recording:rHandle = Recording:r;
@@ -2929,7 +2664,7 @@ public OnPlayerDisconnect(playerid, reason)
 	{
 		if(nSP::spActive(k) && nSP::spViewer(k) == playerid)
 		{
-			Recording_StopRange(SubPlayback:k);
+            Internal_StopSPBySlot(k);
 		}
 	}
 
@@ -2948,3 +2683,16 @@ public OnPlayerDisconnect(playerid, reason)
 #if defined NGR_OnPlayerDisconnect
 	forward NGR_OnPlayerDisconnect(playerid, reason);
 #endif
+
+
+stock Recording_CloseAll()
+{
+    for(new r;r<MAX_RECORDINGS;r++)
+    {
+        if(!nRec::recSlotUsed(r)) continue;
+        new Recording:rec=Recording:r;
+        Recording_Destroy(rec);
+    }
+    if(ngDrainTimer!=-1) { KillTimer(ngDrainTimer); ngDrainTimer=-1; }
+    if(ngFlushTimer!=-1) { KillTimer(ngFlushTimer); ngFlushTimer=-1; }
+}

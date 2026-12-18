@@ -61,7 +61,9 @@
 
 #include <a_samp>
 
-#tryinclude <Pawn.RakNet>
+#if !defined PAWNRAKNET_INC_
+    #tryinclude <Pawn.RakNet>
+#endif
 
 #if !defined PAWNRAKNET_INC_
 	#error "not_ghost_npc.inc requires Pawn.RakNet (Pawn.RakNet.inc not found)"
@@ -76,7 +78,7 @@
 // ============================================================================
 
 #if !defined MAX_GHOST_NPC
-	#define MAX_GHOST_NPC            (50)
+	#define MAX_GHOST_NPC            (96)
 #endif
 
 #if !defined MAX_GHOST_VEHICLES
